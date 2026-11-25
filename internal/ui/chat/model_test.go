@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"image"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/ayn2op/arikawa/v3/utils/httputil/httpdriver"
 	"github.com/ayn2op/discordo/internal/config"
 	"github.com/ayn2op/discordo/internal/ui"
+	"github.com/ayn2op/discordo/internal/ui/chat/messageslist"
 	"github.com/ayn2op/discordo/internal/ui/images"
 	"github.com/ayn2op/tview"
 	"github.com/ayn2op/tview/cmd"
@@ -135,6 +137,29 @@ func composerText(t *testing.T, m *Model) string {
 	return drawn.String()
 }
 
+// drain applies msg and whatever the commands it returns produce, as the event loop does.
+func drain(t *testing.T, m *Model, msg tview.Msg) {
+	t.Helper()
+	pending := []tview.Msg{msg}
+	for range maxCommandHops {
+		if len(pending) == 0 {
+			return
+		}
+
+		msg := pending[0]
+		pending = pending[1:]
+		if msg == nil {
+			continue
+		}
+
+		var command tview.Cmd
+		*m, command = m.Update(msg)
+		pending = append(pending, runTasks(command)...)
+	}
+
+	t.Fatal("the commands did not settle")
+}
+
 func TestModelView(t *testing.T) {
 	t.Run("typing in the channels picker", func(t *testing.T) {
 		m := newTestModel(t)
@@ -202,6 +227,29 @@ func TestModelUpdate(t *testing.T) {
 		*m, _ = m.Update(&gateway.MessageDeleteEvent{ID: message.ID, ChannelID: message.ChannelID})
 		if strings.Contains(composerText(t, m), "Editing") {
 			t.Fatal("the composer kept editing a deleted message")
+		}
+	})
+
+	t.Run("a reminder time that cannot be read keeps its prompt open", func(t *testing.T) {
+		m := newTestModel(t)
+		drain(t, m, messageslist.ShowReminderPromptMsg{
+			Set: func(string) (tview.Cmd, error) { return nil, errors.New("unreadable") },
+		})
+		if m.overlay != overlayReminderPrompt {
+			t.Fatal("the prompt did not open")
+		}
+
+		// Typing a time it cannot read and submitting must leave the prompt up to be corrected.
+		area := tview.Rectangle{Width: 120, Height: 40}
+		for _, event := range []tview.Msg{
+			tcell.NewEventKey(tcell.KeyRune, "x", tcell.ModNone),
+			tcell.NewEventKey(tcell.KeyEnter, "", tcell.ModNone),
+		} {
+			drain(t, m, m.View().Handle(event, area))
+		}
+
+		if m.overlay != overlayReminderPrompt {
+			t.Fatal("the prompt closed on a time it could not read")
 		}
 	})
 
