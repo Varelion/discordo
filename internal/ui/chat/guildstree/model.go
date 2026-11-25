@@ -612,12 +612,30 @@ func (m Model) createChannelNodes(node *tree.Node, channels []discord.Channel) {
 		}
 	}
 
+	// A channel hangs off its category, and a thread off the channel it belongs to, so the threads come
+	// last: a thread carries no position to sort it by, which leaves it before its channel in the list,
+	// and its parent only has a node once every other channel does.
+	m.createChildNodes(channels, childChannel)
+	m.createChildNodes(channels, childThread)
+}
+
+// childKind is which children one pass of createChildNodes puts under their parent.
+type childKind int
+
+const (
+	childChannel childKind = iota
+	childThread
+)
+
+// createChildNodes adds a node for each channel of kind under the node of its parent, skipping the
+// channels whose parent has none.
+func (m Model) createChildNodes(channels []discord.Channel, kind childKind) {
 	for _, channel := range channels {
-		if !channel.ParentID.IsValid() {
+		if !channel.ParentID.IsValid() || isThread(channel.Type) != (kind == childThread) {
 			continue
 		}
 
-		// Parent categories are inserted earlier in this function, so this lookup is O(1) and avoids per-channel subtree walks.
+		// Parents are inserted before this runs, so this lookup is O(1) and avoids per-channel subtree walks.
 		if parent := m.channelNodes[channel.ParentID]; parent != nil {
 			m.createChannelNode(parent, channel)
 		}

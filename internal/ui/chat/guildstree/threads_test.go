@@ -2,23 +2,27 @@ package guildstree
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/ayn2op/arikawa/v3/discord"
 	"github.com/ayn2op/arikawa/v3/state"
 	"github.com/ayn2op/arikawa/v3/state/store/defaultstore"
 	"github.com/ayn2op/discordo/internal/config"
+	"github.com/ayn2op/discordo/internal/ui"
 	"github.com/ayn2op/ningen/v3"
 	"github.com/ayn2op/tview/tree"
 )
 
-// The guild a thread test lays out: a text channel with two threads, and one with none.
+// The guild a thread test lays out: a category holding a text channel with two threads and one with
+// none. A thread carries no position, as Discord sends none, which sorts it before the channel it is in.
 var (
 	threadGuildID = discord.GuildID(7)
-	textChannel   = discord.Channel{ID: 1, Name: "general", Type: discord.GuildText, GuildID: threadGuildID}
-	quietChannel  = discord.Channel{ID: 2, Name: "quiet", Type: discord.GuildText, GuildID: threadGuildID}
-	firstThread   = discord.Channel{ID: 3, Name: "release", Type: discord.GuildPublicThread, GuildID: threadGuildID, ParentID: textChannel.ID}
-	secondThread  = discord.Channel{ID: 4, Name: "triage", Type: discord.GuildPrivateThread, GuildID: threadGuildID, ParentID: textChannel.ID}
+	category      = discord.Channel{ID: 1, Name: "chat", Type: discord.GuildCategory, GuildID: threadGuildID, Position: 1}
+	textChannel   = discord.Channel{ID: 2, Name: "general", Type: discord.GuildText, GuildID: threadGuildID, ParentID: category.ID, Position: 2}
+	quietChannel  = discord.Channel{ID: 3, Name: "quiet", Type: discord.GuildText, GuildID: threadGuildID, ParentID: category.ID, Position: 3}
+	firstThread   = discord.Channel{ID: 4, Name: "release", Type: discord.GuildPublicThread, GuildID: threadGuildID, ParentID: textChannel.ID}
+	secondThread  = discord.Channel{ID: 5, Name: "triage", Type: discord.GuildPrivateThread, GuildID: threadGuildID, ParentID: textChannel.ID}
 )
 
 // threadTree returns a tree holding the guild's channels, and the node of channel in it.
@@ -28,7 +32,7 @@ func threadTree(t *testing.T, channel discord.Channel) (Model, *tree.Node) {
 	s := ningen.FromState(state.NewWithStore("", defaultstore.New()))
 	me := discord.User{ID: 2}
 	guild := discord.Guild{ID: threadGuildID, Name: "guild", OwnerID: me.ID}
-	channels := []discord.Channel{textChannel, quietChannel, firstThread, secondThread}
+	channels := []discord.Channel{category, textChannel, quietChannel, firstThread, secondThread}
 	err := errors.Join(
 		s.MyselfSet(me, false),
 		s.GuildSet(&guild, false),
@@ -45,6 +49,8 @@ func threadTree(t *testing.T, channel discord.Channel) (Model, *tree.Node) {
 	cfg := config.Default()
 	m := NewModel(&cfg, s)
 	m.createGuildNode(m.root, guild)
+	// The tree is filled from the sorted list, as expanding the guild does.
+	ui.SortGuildChannels(channels)
 	m.createChannelNodes(m.root.Children()[0], channels)
 
 	node := m.channelNodes[channel.ID]
@@ -66,7 +72,10 @@ func TestModelSelectChannelWithThreads(t *testing.T) {
 			t.Fatal("selecting a channel with threads did not load its messages")
 		}
 
-		if got, want := names(node), []string{"› release", "› triage"}; !equal(got, want) {
+		// Threads carry no position, so the list is compared without one.
+		got, want := names(node), []string{"› release", "› triage"}
+		slices.Sort(got)
+		if !equal(got, want) {
 			t.Fatalf("threads = %q, want %q", got, want)
 		}
 		if !node.Expanded() {
