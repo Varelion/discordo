@@ -73,8 +73,7 @@ func (m *Model) createFavoriteNode(slot int, channelID discord.ChannelID) {
 	}
 
 	// Only channels that open messages are listed: the slots hold no other kind unless the file was written by hand.
-	switch channel.Type {
-	case discord.GuildCategory, discord.GuildForum:
+	if !opensMessages(channel.Type) {
 		return
 	}
 

@@ -272,6 +272,9 @@ func (m Model) createChannelNode(parent *tree.Node, channel discord.Channel) {
 	case discord.GuildForum:
 		channelNode.SetIndent(indents.Forum)
 		channelNode.SetExpandable(true).SetExpanded(false)
+	case discord.GuildText, discord.GuildAnnouncement:
+		// Threads sit under the channel they belong to, out of sight until it is opened.
+		channelNode.SetIndent(indents.Channel).SetExpanded(false)
 	default:
 		channelNode.SetIndent(indents.Channel)
 	}
@@ -422,13 +425,8 @@ func (m Model) setVolume(node *tree.Node, volume func(int) int) {
 
 // voiceChannel returns the voice channel of node, or nil if it is not one.
 func (m Model) voiceChannel(node *tree.Node) *discord.Channel {
-	if node == nil {
-		return nil
-	}
-
-	channelID, _ := node.Reference().(discord.ChannelID)
-	channel, err := m.state.Cabinet.Channel(channelID)
-	if err != nil || !isVoice(channel.Type) {
+	channel := m.nodeChannel(node)
+	if channel == nil || !isVoice(channel.Type) {
 		return nil
 	}
 
@@ -493,9 +491,34 @@ func voiceCmd(what string, action func() error) tview.Cmd {
 	})
 }
 
-// expandable reports whether selecting node expands or collapses it, which the members of a voice channel do not make it.
+// expandable reports whether selecting node expands or collapses it, which neither the members of a voice
+// channel nor the threads of a text one make it: both are opened by the selection rather than toggled by it.
 func (m Model) expandable(node *tree.Node) bool {
-	return len(node.Children()) > 0 && m.voiceChannel(node) == nil
+	if len(node.Children()) == 0 {
+		return false
+	}
+
+	channel := m.nodeChannel(node)
+	return channel == nil || !opensMessages(channel.Type)
+}
+
+// nodeChannel returns the channel node stands for, or nil for a node that stands for none.
+func (m Model) nodeChannel(node *tree.Node) *discord.Channel {
+	if node == nil {
+		return nil
+	}
+
+	channelID, ok := node.Reference().(discord.ChannelID)
+	if !ok {
+		return nil
+	}
+
+	channel, err := m.state.Cabinet.Channel(channelID)
+	if err != nil {
+		return nil
+	}
+
+	return channel
 }
 
 func isVoice(channelType discord.ChannelType) bool {
@@ -607,6 +630,17 @@ func isThread(channelType discord.ChannelType) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// opensMessages reports whether selecting a channel of this type loads messages, which a category it only
+// groups them and a forum that only holds threads do not.
+func opensMessages(channelType discord.ChannelType) bool {
+	switch channelType {
+	case discord.GuildCategory, discord.GuildForum:
+		return false
+	default:
+		return true
 	}
 }
 
