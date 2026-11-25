@@ -6,6 +6,7 @@ import (
 	"github.com/ayn2op/arikawa/v3/utils/httputil"
 	"github.com/ayn2op/discordo/internal/http"
 	"github.com/ayn2op/tview"
+	"github.com/ayn2op/tview/cmd"
 )
 
 type TokenMsg string
@@ -20,11 +21,12 @@ type (
 	loginMsg    inputMsg
 	passwordMsg inputMsg
 	focusMsg    focus
+	hoverMsg    bool
 	submitMsg   struct{}
 )
 
 func submitLogin(login, password string) tview.Cmd {
-	return func() tview.Msg {
+	return cmd.Task(func() tview.Msg {
 		headers := http.Headers()
 		headers.Set("Referer", "https://discord.com/login")
 
@@ -35,12 +37,15 @@ func submitLogin(login, password string) tview.Cmd {
 		if err != nil {
 			return err
 		}
-		if loginResp.Token == "" {
-			if loginResp.MFA {
-				return errors.New("multi-factor authentication is required; use token or QR login")
-			}
-			return errors.New("login response did not include a token")
+
+		if loginResp.Token != "" {
+			return TokenMsg(loginResp.Token)
 		}
-		return TokenMsg(loginResp.Token)
-	}
+
+		if loginResp.MFA {
+			return errors.New("multi-factor authentication is required; use token or QR login")
+		}
+
+		return errors.New("login response did not include a token")
+	})
 }

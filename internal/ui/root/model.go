@@ -15,6 +15,7 @@ import (
 	"github.com/ayn2op/tview"
 	"github.com/ayn2op/tview/backdrop"
 	"github.com/ayn2op/tview/box"
+	"github.com/ayn2op/tview/cmd"
 	"github.com/ayn2op/tview/column"
 	"github.com/ayn2op/tview/dialog"
 	"github.com/ayn2op/tview/help"
@@ -55,89 +56,6 @@ func NewModel(cfg *config.Config) Model {
 	return Model{cfg: cfg, helpVisible: cfg.Help.Enabled}
 }
 
-var _ tview.Model[Model] = Model{}
-
-func (m Model) Init() tview.Cmd {
-	var cmd tview.Cmd
-	if token := os.Getenv(tokenEnvVarKey); token != "" {
-		cmd = useToken(token)
-	} else {
-		cmd = getToken()
-	}
-	return tview.Batch(
-		tview.SetTitle(consts.Name),
-		initClipboard(),
-		cmd,
-	)
-}
-
-// Update returns m changed in response to msg and a command to run, or nil.
-func (m Model) Update(msg tview.Msg) (Model, tview.Cmd) {
-	switch msg := msg.(type) {
-	case loginMsg:
-		return m, m.showLogin()
-	case tokenMsg:
-		return m, m.showChat(string(msg))
-
-	case password.TokenMsg:
-		return m, tview.Batch(m.showChat(string(msg)), setToken(string(msg)))
-	case qr.TokenMsg:
-		return m, tview.Batch(m.showChat(string(msg)), setToken(string(msg)))
-	case token.TokenMsg:
-		return m, tview.Batch(m.showChat(string(msg)), setToken(string(msg)))
-
-	case chat.LogoutMsg:
-		return m, tview.Batch(
-			m.showLogin(),
-			deleteToken(),
-		)
-	case ui.DialogMsg:
-		if m.dialog == nil {
-			m.dialog, m.dialogFocus = &msg, 0
-		}
-		return m, nil
-	case dialogFocusMsg:
-		m.dialogFocus = int(msg)
-		return m, nil
-	case dialogDoneMsg:
-		return m, m.finishDialog(int(msg))
-
-	case tview.KeyMsg:
-		// The dialog takes all input while it is open, so nothing behind it reacts.
-		if m.dialog != nil {
-			return m, nil
-		}
-
-		kbs := m.cfg.Keybinds
-		switch {
-		case keybind.Matches(msg, kbs.ToggleHelp.Keybind):
-			m.toggleHelp()
-			return m, nil
-		case keybind.Matches(msg, kbs.ToggleFullHelp.Keybind):
-			if m.cfg.Help.Enabled {
-				m.helpShowAll = !m.helpShowAll
-			}
-			return m, nil
-		case keybind.Matches(msg, kbs.Suspend.Keybind):
-			return m, suspend()
-		case keybind.Matches(msg, kbs.Quit.Keybind):
-			return m, ui.ShowDialog(
-				"Are you sure you want to quit?",
-				ui.DialogButton{Label: "No"},
-				ui.DialogButton{Label: "Yes", Cmd: m.quit()},
-			)
-		}
-	case tview.MouseMsg, tview.PasteMsg:
-		if m.dialog != nil {
-			return m, nil
-		}
-	case tview.ResizeMsg:
-		m.resize = msg
-	}
-
-	return m, m.updateScreen(msg)
-}
-
 // updateScreen updates the model shown above help with msg.
 func (m *Model) updateScreen(msg tview.Msg) tview.Cmd {
 	var cmd tview.Cmd
@@ -148,25 +66,6 @@ func (m *Model) updateScreen(msg tview.Msg) tview.Cmd {
 		m.chat, cmd = m.chat.Update(msg)
 	}
 	return cmd
-}
-
-// View shows the inner model above help, with the dialog on top of both when one is open.
-func (m Model) View() tview.Widget {
-	var innerView, helpView tview.Widget
-	switch m.screen {
-	case screenLogin:
-		innerView = m.login.View()
-	case screenChat:
-		innerView = m.chat.View()
-	}
-	if m.helpVisible {
-		helpView = box.New(m.helpView()).Padding(0, 0, m.cfg.Help.Padding[0], m.cfg.Help.Padding[1]).Height(layout.Shrink)
-	}
-	content := column.New(innerView, helpView)
-	if m.dialog == nil {
-		return content
-	}
-	return stack.New(inert.New(content), backdrop.New().Style(m.cfg.Theme.Dialog.BackgroundStyle.Style), m.dialogView())
 }
 
 // helpView returns the help for the keybinds that currently apply.
@@ -194,7 +93,7 @@ func (m Model) dialogView() tview.Widget {
 		labels[i] = button.Label
 	}
 	style := m.cfg.Theme.Dialog.Style.Style
-	d := dialog.New().
+	widget := dialog.New().
 		Text(m.dialog.Text).
 		Buttons(labels...).
 		Focus(m.dialogFocus).
@@ -203,16 +102,125 @@ func (m Model) dialogView() tview.Widget {
 		OnFocus(func(i int) tview.Msg { return dialogFocusMsg(i) }).
 		OnDone(func(i int, _ string) tview.Msg { return dialogDoneMsg(i) })
 	if bg := style.GetBackground(); bg != tcell.ColorDefault {
-		d = d.Background(bg)
+		widget = widget.Background(bg)
 	}
+
 	if fg := style.GetForeground(); fg != tcell.ColorDefault {
-		d = d.TextColor(fg)
+		widget = widget.TextColor(fg)
 	}
-	return d
+
+	return widget
 }
 
 func (m *Model) toggleHelp() {
 	if m.cfg.Help.Enabled {
 		m.helpVisible = !m.helpVisible
 	}
+}
+
+var _ tview.Model[Model] = Model{}
+
+func (m Model) Init() tview.Cmd {
+	var command tview.Cmd
+	if token := os.Getenv(tokenEnvVarKey); token != "" {
+		command = useToken(token)
+	} else {
+		command = getToken()
+	}
+	return cmd.Batch{
+		cmd.SetTitle(consts.Name),
+		initClipboard(),
+		command,
+	}
+}
+
+// Update returns m changed in response to msg and a command to run, or nil.
+func (m Model) Update(msg tview.Msg) (Model, tview.Cmd) {
+	switch msg := msg.(type) {
+	case loginMsg:
+		return m, m.showLogin()
+	case tokenMsg:
+		return m, m.showChat(string(msg))
+
+	case password.TokenMsg:
+		return m, cmd.Batch{m.showChat(string(msg)), setToken(string(msg))}
+	case qr.TokenMsg:
+		return m, cmd.Batch{m.showChat(string(msg)), setToken(string(msg))}
+	case token.TokenMsg:
+		return m, cmd.Batch{m.showChat(string(msg)), setToken(string(msg))}
+
+	case chat.StateClosedMsg:
+		return m, cmd.Quit{}
+	case chat.LogoutMsg:
+		command := cmd.Batch{m.showLogin(), deleteToken()}
+		// Shown after the login, as showing it closes any dialog.
+		if msg.Err != nil {
+			dialog := ui.ErrorDialog("open chat state", msg.Err)
+			m.dialog, m.dialogFocus = &dialog, 0
+		}
+		return m, command
+	case ui.DialogMsg:
+		if m.dialog == nil {
+			m.dialog, m.dialogFocus = &msg, 0
+		}
+		return m, nil
+	case dialogFocusMsg:
+		m.dialogFocus = int(msg)
+		return m, nil
+	case dialogDoneMsg:
+		return m, m.finishDialog(int(msg))
+
+	case tview.KeyMsg:
+		// The dialog takes all input while it is open, so nothing behind it reacts.
+		if m.dialog != nil {
+			return m, nil
+		}
+
+		keybinds := m.cfg.Keybinds
+		switch {
+		case keybind.Matches(msg, keybinds.ToggleHelp.Keybind):
+			m.toggleHelp()
+			return m, nil
+		case keybind.Matches(msg, keybinds.ToggleFullHelp.Keybind):
+			if m.cfg.Help.Enabled {
+				m.helpShowAll = !m.helpShowAll
+			}
+			return m, nil
+		case keybind.Matches(msg, keybinds.Suspend.Keybind):
+			return m, suspend()
+		case keybind.Matches(msg, keybinds.Quit.Keybind):
+			return m, ui.ShowDialog(
+				"Are you sure you want to quit?",
+				ui.DialogButton{Label: "No"},
+				ui.DialogButton{Label: "Yes", Cmd: m.quit()},
+			)
+		}
+	case tview.PasteMsg:
+		if m.dialog != nil {
+			return m, nil
+		}
+	case tview.ResizeMsg:
+		m.resize = msg
+	}
+
+	return m, m.updateScreen(msg)
+}
+
+// View shows the inner model above help, with the dialog on top of both when one is open.
+func (m Model) View() tview.Widget {
+	var innerView, helpView tview.Widget
+	switch m.screen {
+	case screenLogin:
+		innerView = m.login.View()
+	case screenChat:
+		innerView = m.chat.View()
+	}
+	if m.helpVisible {
+		helpView = box.New(m.helpView()).Padding(0, 0, m.cfg.Help.Padding[0], m.cfg.Help.Padding[1]).Height(layout.Shrink)
+	}
+	content := column.New(innerView, helpView)
+	if m.dialog == nil {
+		return content
+	}
+	return stack.New(inert.New(content), backdrop.New().Style(m.cfg.Theme.Dialog.BackgroundStyle.Style), m.dialogView())
 }

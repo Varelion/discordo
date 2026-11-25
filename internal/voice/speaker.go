@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ayn2op/arikawa/v3/discord"
 	"github.com/tphakala/go-opus/opus"
 )
 
@@ -29,6 +30,9 @@ const (
 
 // speaker decodes and buffers what one user says, to be mixed into what is played.
 type speaker struct {
+	// userID is who is speaking, or 0 if not known. It is guarded by the stateMu of the Session.
+	userID discord.UserID
+
 	mu      sync.Mutex
 	decoder *opus.Decoder
 	pcm     []int16
@@ -81,12 +85,8 @@ func (s *speaker) write(seq uint16, packet []byte) error {
 		return nil
 	}
 
-	if gap > 1 && gap <= maxLost+1 {
-		for range gap - 1 {
-			if err := s.decode(nil); err != nil {
-				return err
-			}
-		}
+	if err := s.makeUpLost(gap); err != nil {
+		return err
 	}
 
 	s.seq, s.last = seq, time.Now()
@@ -102,8 +102,23 @@ func (s *speaker) write(seq uint16, packet []byte) error {
 	return nil
 }
 
-// mix adds what is buffered to output, once the cushion is.
-func (s *speaker) mix(output []byte) {
+// makeUpLost decodes a made up frame for each packet lost before the one gap packets after the last, unless too many were.
+func (s *speaker) makeUpLost(gap uint16) error {
+	if gap <= 1 || gap > maxLost+1 {
+		return nil
+	}
+
+	for range gap - 1 {
+		if err := s.decode(nil); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// mix adds what is buffered, scaled by gain, to output, once the cushion is.
+func (s *speaker) mix(output []byte, gain float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -113,7 +128,7 @@ func (s *speaker) mix(output []byte) {
 
 	n := min(len(output), len(s.buf))
 	for i := 0; i+1 < n; i += 2 {
-		sum := int32(int16(binary.LittleEndian.Uint16(output[i:]))) + int32(int16(binary.LittleEndian.Uint16(s.buf[i:])))
+		sum := int32(int16(binary.LittleEndian.Uint16(output[i:]))) + int32(gain*float64(int16(binary.LittleEndian.Uint16(s.buf[i:]))))
 		binary.LittleEndian.PutUint16(output[i:], uint16(max(-1<<15, min(1<<15-1, sum))))
 	}
 

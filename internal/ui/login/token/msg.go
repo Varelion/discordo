@@ -2,6 +2,7 @@ package token
 
 import (
 	"github.com/ayn2op/tview"
+	"github.com/ayn2op/tview/cmd"
 )
 
 type TokenMsg string
@@ -14,11 +15,12 @@ type tokenMsg struct {
 
 type (
 	focusButtonMsg struct{}
+	hoverMsg       bool
 	submitMsg      struct{}
 )
 
 func submitToken(token string) tview.Cmd {
-	return func() tview.Msg {
+	return cmd.Task(func() tview.Msg {
 		return TokenMsg(token)
-	}
+	})
 }

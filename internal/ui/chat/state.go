@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"fmt"
 	"log/slog"
 
 	"github.com/ayn2op/arikawa/v3/discord"
@@ -10,12 +11,14 @@ import (
 	"github.com/ayn2op/discordo/internal/ui"
 	"github.com/ayn2op/ningen/v3/states/read"
 	"github.com/ayn2op/tview"
+	"github.com/ayn2op/tview/cmd"
 )
 
-func onRequest(r httpdriver.Request) error {
-	if req, ok := r.(*httpdriver.DefaultRequest); ok {
+func onRequest(req httpdriver.Request) error {
+	if req, ok := req.(*httpdriver.DefaultRequest); ok {
 		slog.Debug("new HTTP request", "method", req.Method, "url", req.URL)
 	}
+
 	return nil
 }
 
@@ -26,62 +29,74 @@ func (m *Model) loadGuildsTree(event *gateway.ReadyEvent) tview.Cmd {
 }
 
 func (m *Model) addMessageOrNotify(message *gateway.MessageCreateEvent) tview.Cmd {
-	cmd := m.updatePane(paneGuildsTree, message)
+	command := m.updatePane(paneGuildsTree, message)
 
 	if channel := m.selectedChannel; channel != nil && channel.ID == message.ChannelID {
 		delete(m.typers, message.Author.ID)
-		cmd = tview.Batch(cmd, m.messagesList.AddMessage(message.Message))
+		command = cmd.Batch{command, m.messagesList.AddMessage(message.Message)}
 		if !m.windowUnfocused || !m.cfg.Notifications.WhenUnfocused {
-			return cmd
+			return command
 		}
 	}
-	return tview.Batch(cmd, m.notify(*message))
+	return cmd.Batch{command, m.notify(*message)}
 }
 
 func (m Model) notify(message gateway.MessageCreateEvent) tview.Cmd {
-	return func() tview.Msg {
-		if !m.cfg.Notifications.Enabled || m.cfg.Status == discord.DoNotDisturbStatus {
-			return nil
-		}
+	return cmd.Task(func() tview.Msg {
+		return m.notification(message)
+	})
+}
 
-		mentions := m.state.MessageMentions(&message.Message)
-		if mentions == 0 {
-			return nil
-		}
-
-		// Handle sent files
-		content := message.Content
-		if message.Content == "" && len(message.Attachments) > 0 {
-			content = "Uploaded " + message.Attachments[0].Filename
-		}
-
-		if content == "" {
-			return nil
-		}
-
-		title := message.Author.DisplayOrUsername()
-		channel, err := m.state.Cabinet.Channel(message.ChannelID)
-		if err != nil {
-			slog.Error("failed to get channel from state", "err", err, "channel_id", message.ChannelID)
-			return nil
-		}
-
-		if channel.GuildID.IsValid() {
-			guild, err := m.state.Cabinet.Guild(channel.GuildID)
-			if err != nil {
-				slog.Error("failed to get guild from state", "err", err, "guild_id", channel.GuildID)
-				return nil
-			}
-
-			if member := message.Member; member != nil && member.Nick != "" {
-				title = member.Nick
-			}
-
-			title += " (#" + channel.Name + ", " + guild.Name + ")"
-		}
-
-		return tview.Notify(title, content)()
+// notification shows a desktop notification for message if it mentions the user.
+func (m Model) notification(message gateway.MessageCreateEvent) tview.Msg {
+	if !m.cfg.Notifications.Enabled || m.cfg.Status == discord.DoNotDisturbStatus {
+		return nil
 	}
+
+	if m.state.MessageMentions(&message.Message) == 0 {
+		return nil
+	}
+
+	content := message.Content
+	if content == "" && len(message.Attachments) > 0 {
+		content = "Uploaded " + message.Attachments[0].Filename
+	}
+
+	if content == "" {
+		return nil
+	}
+
+	title, err := m.notificationTitle(message)
+	if err != nil {
+		slog.Error("failed to get notification title", "err", err)
+		return nil
+	}
+
+	return cmd.Notify{Title: title, Body: content}
+}
+
+// notificationTitle returns the author of message, followed by its channel and guild for a guild message.
+func (m Model) notificationTitle(message gateway.MessageCreateEvent) (string, error) {
+	title := message.Author.DisplayOrUsername()
+	channel, err := m.state.Cabinet.Channel(message.ChannelID)
+	if err != nil {
+		return "", fmt.Errorf("failed to get channel %s from state: %w", message.ChannelID, err)
+	}
+
+	if !channel.GuildID.IsValid() {
+		return title, nil
+	}
+
+	guild, err := m.state.Cabinet.Guild(channel.GuildID)
+	if err != nil {
+		return "", fmt.Errorf("failed to get guild %s from state: %w", channel.GuildID, err)
+	}
+
+	if member := message.Member; member != nil && member.Nick != "" {
+		title = member.Nick
+	}
+
+	return title + " (#" + channel.Name + ", " + guild.Name + ")", nil
 }
 
 func (m Model) refreshMemberNames(event *gateway.GuildMembersChunkEvent) tview.Cmd {
@@ -103,14 +118,14 @@ func (m *Model) applyEvent(event gateway.Event) tview.Cmd {
 		slog.Debug("new raw event", "code", event.OriginalCode, "type", event.OriginalType)
 
 	case *gateway.ReadyEvent:
-		return tview.Batch(m.loadGuildsTree(event), m.updatePane(paneMembersTree, event))
+		return cmd.Batch{m.loadGuildsTree(event), m.updatePane(paneMembersTree, event)}
 
 	case *gateway.MessageCreateEvent:
 		return m.addMessageOrNotify(event)
 	case *gateway.MessageUpdateEvent:
 		return m.messagesList.UpdateMessage(event.Message)
 	case *gateway.PresenceUpdateEvent:
-		return tview.Batch(m.updatePane(paneGuildsTree, event), m.updatePane(paneMembersTree, event))
+		return cmd.Batch{m.updatePane(paneGuildsTree, event), m.updatePane(paneMembersTree, event)}
 	case *gateway.GuildMemberListUpdateEvent:
 		return m.updatePane(paneMembersTree, event)
 	case *gateway.MessageDeleteEvent:

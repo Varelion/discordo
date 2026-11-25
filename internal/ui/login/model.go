@@ -10,6 +10,7 @@ import (
 	"github.com/ayn2op/discordo/internal/ui/login/qr"
 	"github.com/ayn2op/discordo/internal/ui/login/token"
 	"github.com/ayn2op/tview"
+	"github.com/ayn2op/tview/cmd"
 	"github.com/ayn2op/tview/column"
 )
 
@@ -32,11 +33,24 @@ type Model struct {
 	active   tab
 }
 
-var _ tview.Model[Model] = Model{}
-
 func NewModel(cfg *config.Config) Model {
 	return Model{cfg: cfg, qr: qr.NewModel()}
 }
+
+// tabs returns the login methods as tabs set up by the tabs config.
+func (m Model) tabs() tabs.Widget {
+	cfg := m.cfg.UI.Tabs
+	return tabs.New(m.password.Label(), m.qr.Label(), m.token.Label()).
+		Width(layout.Fill).
+		Alignment(cfg.Alignment.HorizontalAlignment).
+		Wrap(cfg.Wrap).
+		Separator(cfg.Separator).
+		Padding(cfg.Padding[0], cfg.Padding[1]).
+		Arrows(cfg.Arrows[0], cfg.Arrows[1]).
+		ClickableArrows(cfg.ClickableArrows)
+}
+
+var _ tview.Model[Model] = Model{}
 
 // Init initializes the active tab.
 func (m Model) Init() tview.Cmd {
@@ -49,6 +63,29 @@ func (m Model) Init() tview.Cmd {
 		return m.token.Init()
 	}
 	return nil
+}
+
+func (m Model) Update(msg tview.Msg) (Model, tview.Cmd) {
+	var errCmd tview.Cmd
+	switch msg := msg.(type) {
+	case selectTabMsg:
+		m.active = tab(msg)
+		return m, m.Init()
+	case error:
+		// The active tab still gets the error, so the QR tab can close its connection.
+		errCmd = showErrorDialog(msg)
+	}
+
+	var command tview.Cmd
+	switch m.active {
+	case tabPassword:
+		m.password, command = m.password.Update(msg)
+	case tabQR:
+		m.qr, command = m.qr.Update(msg)
+	case tabToken:
+		m.token, command = m.token.Update(msg)
+	}
+	return m, cmd.Batch{errCmd, command}
 }
 
 // View shows the tabs in a box.
@@ -67,40 +104,4 @@ func (m Model) View() tview.Widget {
 		Keybind(tabsKeybind).
 		OnSelect(func(i int) tview.Msg { return selectTabMsg(i) })
 	return ui.Box(column.New(t, content), m.cfg, false)
-}
-
-// tabs returns the login methods as tabs set up by the tabs config.
-func (m Model) tabs() tabs.Widget {
-	cfg := m.cfg.UI.Tabs
-	return tabs.New(m.password.Label(), m.qr.Label(), m.token.Label()).
-		Width(layout.Fill).
-		Alignment(cfg.Alignment.HorizontalAlignment).
-		Wrap(cfg.Wrap).
-		Separator(cfg.Separator).
-		Padding(cfg.Padding[0], cfg.Padding[1]).
-		Arrows(cfg.Arrows[0], cfg.Arrows[1]).
-		ClickableArrows(cfg.ClickableArrows)
-}
-
-func (m Model) Update(msg tview.Msg) (Model, tview.Cmd) {
-	var errCmd tview.Cmd
-	switch msg := msg.(type) {
-	case selectTabMsg:
-		m.active = tab(msg)
-		return m, m.Init()
-	case error:
-		// The active tab still gets the error, so the QR tab can close its connection.
-		errCmd = showErrorDialog(msg)
-	}
-
-	var cmd tview.Cmd
-	switch m.active {
-	case tabPassword:
-		m.password, cmd = m.password.Update(msg)
-	case tabQR:
-		m.qr, cmd = m.qr.Update(msg)
-	case tabToken:
-		m.token, cmd = m.token.Update(msg)
-	}
-	return m, tview.Batch(errCmd, cmd)
 }

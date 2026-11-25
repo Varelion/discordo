@@ -15,22 +15,29 @@ var _ help.KeyMap = Model{}
 func (m Model) selectCurrentKeybind() keybind.Keybind {
 	selectCurrent := m.cfg.Keybinds.GuildsTree.SelectCurrent.Keybind
 	selectHelp := selectCurrent.Help()
-	selectDesc := selectHelp.Desc
-	if node := m.current; node != nil {
-		if m.expandable(node) {
-			if node.Expanded() {
-				selectDesc = "collapse"
-			} else {
-				selectDesc = "expand"
-			}
-		} else {
-			switch node.Reference().(type) {
-			case discord.GuildID, dmNode:
-				selectDesc = "expand"
-			}
-		}
+	return selectCurrent.WithHelp(selectHelp.Key, m.selectDesc(m.current, selectHelp.Desc))
+}
+
+// selectDesc returns what selecting node does, or desc if it does nothing more specific.
+func (m Model) selectDesc(node *tree.Node, desc string) string {
+	if node == nil {
+		return desc
 	}
-	return selectCurrent.WithHelp(selectHelp.Key, selectDesc)
+
+	if m.expandable(node) {
+		if node.Expanded() {
+			return "collapse"
+		}
+
+		return "expand"
+	}
+
+	switch node.Reference().(type) {
+	case discord.GuildID, dmNode:
+		return "expand"
+	}
+
+	return desc
 }
 
 // toggleVoiceKeybinds returns the keybind that joins or leaves the highlighted voice channel, if it is one.
@@ -48,10 +55,21 @@ func (m Model) toggleVoiceKeybinds() []keybind.Keybind {
 	return []keybind.Keybind{toggleVoice}
 }
 
+// volumeKeybinds returns the keybinds that play the highlighted voice member louder or quieter, if it is one.
+func (m Model) volumeKeybinds() []keybind.Keybind {
+	if _, channel := m.voiceMember(m.current); channel == nil {
+		return nil
+	}
+
+	cfg := m.cfg.Keybinds.GuildsTree
+	return []keybind.Keybind{cfg.IncreaseVolume.Keybind, cfg.DecreaseVolume.Keybind, cfg.ToggleMemberMute.Keybind}
+}
+
 func (m Model) ShortHelp() []keybind.Keybind {
 	cfg := m.cfg.Keybinds.GuildsTree
 	shortHelp := append(uitree.SelectHelp(m.root, m.current, cfg.TreeKeybinds), m.selectCurrentKeybind())
 	shortHelp = append(shortHelp, m.toggleVoiceKeybinds()...)
+	shortHelp = append(shortHelp, m.volumeKeybinds()...)
 	if m.canCollapseParent(m.current) {
 		shortHelp = append(shortHelp, cfg.CollapseParentNode.Keybind)
 	}
@@ -69,6 +87,7 @@ func (m Model) FullHelp() [][]keybind.Keybind {
 		selectGroup,
 		{cfg.SelectPreviousUnread.Keybind, cfg.SelectNextUnread.Keybind},
 		append([]keybind.Keybind{cfg.YankID.Keybind}, m.toggleVoiceKeybinds()...),
+		m.volumeKeybinds(),
 	}
 }
 
