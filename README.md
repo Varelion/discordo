@@ -50,6 +50,8 @@ go build .
 
 2. Open the "Password" tab, enter your email address or E.164-formatted phone number and password, then click the "Login" button.
 
+3. If Discord asks for a security key, enter its PIN (leave it empty if it has none), click the "Submit" button, then touch the key.
+
 ### QR (UI)
 
 1. Run the `discordo` executable with no arguments.

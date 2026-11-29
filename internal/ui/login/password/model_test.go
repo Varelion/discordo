@@ -56,6 +56,21 @@ func TestModelUpdate(t *testing.T) {
 		}
 	})
 
+	t.Run("a security key challenge switches to the code stage", func(t *testing.T) {
+		var m Model
+		m, _ = m.Update(securityKeyMsg{"ticket", "instance", "options"})
+		if m.stage != stageCode || m.method != mfaMethodSecurityKey || m.options != "options" {
+			t.Fatalf("stage = %v, method = %v, options = %q", m.stage, m.method, m.options)
+		}
+	})
+
+	t.Run("submitting an empty security key PIN submits", func(t *testing.T) {
+		m := Model{stage: stageCode, method: mfaMethodSecurityKey}
+		if _, cmd := m.Update(submitMsg{}); cmd == nil {
+			t.Fatal("expected a command for a key without a PIN")
+		}
+	})
+
 	t.Run("tab cycles between the code input and the button only in the code stage", func(t *testing.T) {
 		m := Model{stage: stageCode}
 		m, _ = m.Update(tcell.NewEventKey(tcell.KeyTab, "", tcell.ModNone))

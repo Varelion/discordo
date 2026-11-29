@@ -42,6 +42,8 @@ type mfaMethod int
 const (
 	mfaMethodTOTP mfaMethod = iota
 	mfaMethodSMS
+	// mfaMethodSecurityKey takes the security key's PIN as the code, empty when it has none.
+	mfaMethodSecurityKey
 )
 
 // Model is a login and a password input above a button. Submitting them and finding a second factor required switches to a single code input above a button. Tab and the arrow keys move the focus, Enter in an input moves to the next one, and Enter on the button or clicking it submits.
@@ -57,6 +59,8 @@ type Model struct {
 	method mfaMethod
 	// ticket and loginInstanceID identify the pending login once Discord asks for a code.
 	ticket, loginInstanceID string
+	// options is the WebAuthn challenge the security key signs.
+	options string
 
 	focus focus
 	// buttonHovered reports whether the pointer is over the button.
@@ -88,6 +92,11 @@ func (m Model) Update(msg tview.Msg) (Model, tview.Cmd) {
 		m.method = msg.method
 		m.ticket, m.loginInstanceID = msg.ticket, msg.loginInstanceID
 		m.code, m.codeCursor, m.focus = "", 0, focusCode
+	case securityKeyMsg:
+		m.stage = stageCode
+		m.method = mfaMethodSecurityKey
+		m.ticket, m.loginInstanceID, m.options = msg.ticket, msg.loginInstanceID, msg.options
+		m.code, m.codeCursor, m.focus = "", 0, focusCode
 	case tview.KeyMsg:
 		count := focusCount
 		if m.stage == stageCode {
@@ -118,6 +127,9 @@ func (m Model) submitCredentials() tview.Cmd {
 
 // submitCode verifies the code against the pending login once it is filled in.
 func (m Model) submitCode() tview.Cmd {
+	if m.method == mfaMethodSecurityKey {
+		return verifySecurityKey(m.code, m.options, m.ticket, m.loginInstanceID)
+	}
 	if m.code == "" {
 		return nil
 	}
@@ -160,11 +172,14 @@ func (m Model) View() tview.Widget {
 	).Spacing(1).AlignX(tview.HorizontalAlignmentCenter)
 }
 
-// codeView shows a single input for the authenticator or SMS code Discord asked for.
+// codeView shows a single input for the authenticator or SMS code Discord asked for, or the security key's PIN.
 func (m Model) codeView() tview.Widget {
 	label := "Authenticator code"
-	if m.method == mfaMethodSMS {
+	switch m.method {
+	case mfaMethodSMS:
 		label = "SMS code"
+	case mfaMethodSecurityKey:
+		label = "Security key PIN"
 	}
 
 	labelWidth := layout.Fixed(len(label) + 1)
@@ -172,12 +187,20 @@ func (m Model) codeView() tview.Widget {
 		Focused(m.focus == focusCode).
 		OnInput(func(text string, cursor int) tview.Msg { return codeMsg{text, cursor} }).
 		OnSubmit(focusMsg(focusCodeButton))
+	if m.method == mfaMethodSecurityKey {
+		code = code.Mask("*")
+	}
 	submit := button.New(text.New("Submit")).
 		Width(layout.Fixed(len("Submit") + 4)).
 		Focused(m.focus == focusCodeButton).
 		OnClick(submitMsg{})
-	return column.New(
+	rows := []tview.Widget{
 		row.New(text.New(label).Width(labelWidth), code).Height(layout.Shrink),
 		submit,
-	).Spacing(1).AlignX(tview.HorizontalAlignmentCenter)
+	}
+	// The key blinks after submitting and waits for a touch.
+	if m.method == mfaMethodSecurityKey {
+		rows = append(rows, text.New("Leave the PIN empty if the key has none, then touch it after submitting."))
+	}
+	return column.New(rows...).Spacing(1).AlignX(tview.HorizontalAlignmentCenter)
 }
