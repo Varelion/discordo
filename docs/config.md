@@ -340,6 +340,15 @@ Default: `true`
 
 Default: `true`
 
+### ui.guilds_tree.unread_threads
+
+When a thread that was never opened shows its posts as unread, as Discord keeps no read state
+for one: "any_message" shows every listed thread holding posts as unread, so such a thread
+stays marked until it is opened once; "since_opened" shows only the threads opened before,
+which is quieter but says nothing about a thread never opened.
+
+Default: `"any_message"`
+
 ## ui.members_tree
 
 ### ui.members_tree.graphics

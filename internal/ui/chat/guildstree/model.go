@@ -152,12 +152,29 @@ func (m Model) refreshReadState(event *read.UpdateEvent) {
 	channel, err := m.state.Cabinet.Channel(event.ChannelID)
 	for _, node := range m.nodesShowing(event.ChannelID) {
 		if err != nil {
-			indication := m.state.ChannelIsUnread(event.ChannelID, ningen.UnreadOpts{IncludeMutedCategories: true})
+			indication := m.state.ChannelIsUnread(event.ChannelID, unreadOpts)
 			setNodeNameStyle(node, unreadStyle(indication))
 			continue
 		}
 
 		setNodeText(node, m.channelNodeText(node, *channel))
+		setNodeNameStyle(node, m.channelNodeStyle(*channel))
+	}
+
+	// The posts of a thread also show on the channel it is in, which hides them until it is opened.
+	if err == nil && channel.Type.IsThread() {
+		m.refreshChannelNodes(channel.ParentID)
+	}
+}
+
+// refreshChannelNodes styles every node showing the channel again.
+func (m Model) refreshChannelNodes(channelID discord.ChannelID) {
+	channel, err := m.state.Cabinet.Channel(channelID)
+	if err != nil {
+		return
+	}
+
+	for _, node := range m.nodesShowing(channelID) {
 		setNodeNameStyle(node, m.channelNodeStyle(*channel))
 	}
 }
@@ -222,12 +239,11 @@ func (m Model) createFolderNode(folder gateway.GuildFolder, guildsByID map[disco
 }
 
 func (m Model) guildNodeStyle(guildID discord.GuildID) tview.Style {
-	indication := m.state.GuildIsUnread(guildID, ningen.GuildUnreadOpts{IncludeMutedCategories: true})
-	return unreadStyle(indication)
+	return unreadStyle(m.guildIndication(guildID))
 }
 
 func (m Model) channelNodeStyle(channel discord.Channel) tview.Style {
-	unread := unreadStyle(m.state.ChannelIsUnread(channel.ID, ningen.UnreadOpts{IncludeMutedCategories: true}))
+	unread := unreadStyle(m.channelIndication(channel))
 	if channel.Type != discord.DirectMessage || len(channel.DMRecipients) != 1 {
 		return unread
 	}
@@ -565,7 +581,8 @@ func (m Model) dmNodeText() string {
 	return dmNodeName + mentionsLabel(m.mentions(channels...))
 }
 
-// mentions returns the number of unread mentions in channels.
+// mentions returns the number of unread mentions in channels. A thread never opened counts none:
+// ningen keeps its mentions on the very read state it hides, and exposes no other way to them.
 func (m Model) mentions(channels ...discord.Channel) (total int) {
 	for _, channel := range channels {
 		if state := m.state.ReadState.ReadState(channel.ID); state != nil {
@@ -702,16 +719,20 @@ func (m Model) isUnread(node *tree.Node) bool {
 	if len(node.Children()) > 0 {
 		return false
 	}
-	opts := ningen.UnreadOpts{IncludeMutedCategories: true}
 	switch ref := node.Reference().(type) {
 	case discord.GuildID:
-		return m.state.GuildIsUnread(ref, ningen.GuildUnreadOpts{UnreadOpts: opts}) != ningen.ChannelRead
+		return m.guildIndication(ref) != ningen.ChannelRead
 	case discord.ChannelID:
-		return m.state.ChannelIsUnread(ref, opts) != ningen.ChannelRead
+		channel, err := m.state.Cabinet.Channel(ref)
+		if err != nil {
+			return m.state.ChannelIsUnread(ref, unreadOpts) != ningen.ChannelRead
+		}
+
+		return m.channelIndication(*channel) != ningen.ChannelRead
 	case dmNode:
 		channels, _ := m.state.PrivateChannels()
 		return slices.ContainsFunc(channels, func(channel discord.Channel) bool {
-			return m.state.ChannelIsUnread(channel.ID, opts) != ningen.ChannelRead
+			return m.state.ChannelIsUnread(channel.ID, unreadOpts) != ningen.ChannelRead
 		})
 	}
 

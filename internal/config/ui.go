@@ -67,7 +67,33 @@ var (
 		{"hidden", viewport.ScrollBarVisibilityNever},
 		{"off", viewport.ScrollBarVisibilityNever},
 	}
+	threadUnreads = enum[ThreadUnread]{
+		{"any_message", ThreadUnreadAnyMessage},
+		{"since_opened", ThreadUnreadSinceOpened},
+	}
 )
+
+// ThreadUnread tells when a thread that was never opened counts as unread. Discord keeps no read
+// state for such a thread, so nothing tells its posts apart from the ones already seen.
+type ThreadUnread uint8
+
+const (
+	// ThreadUnreadAnyMessage counts a thread holding any post as unread until it is opened once.
+	ThreadUnreadAnyMessage ThreadUnread = iota
+	// ThreadUnreadSinceOpened counts only a thread opened before, which says nothing about one never opened.
+	ThreadUnreadSinceOpened
+)
+
+type ThreadUnreadWrapper struct{ ThreadUnread }
+
+func (tw *ThreadUnreadWrapper) UnmarshalText(text []byte) (err error) {
+	tw.ThreadUnread, err = threadUnreads.parse(string(text))
+	return err
+}
+
+func (tw ThreadUnreadWrapper) MarshalText() ([]byte, error) {
+	return threadUnreads.text(tw.ThreadUnread)
+}
 
 type AlignmentWrapper struct{ tview.HorizontalAlignment }
 
@@ -162,6 +188,11 @@ type (
 	GuildsTreeUIConfig struct {
 		TreeUIConfig
 		AutoExpandFolders bool `toml:"auto_expand_folders"`
+		// When a thread that was never opened shows its posts as unread, as Discord keeps no read state
+		// for one: "any_message" shows every listed thread holding posts as unread, so such a thread
+		// stays marked until it is opened once; "since_opened" shows only the threads opened before,
+		// which is quieter but says nothing about a thread never opened.
+		UnreadThreads ThreadUnreadWrapper `toml:"unread_threads"`
 	}
 
 	ScrollBarUIConfig struct {
@@ -273,7 +304,7 @@ func defaultUI() UIConfig {
 		Title:       left,
 		Footer:      left,
 		Border:      BorderUIConfig{Enabled: true, Padding: [4]int{0, 0, 1, 1}, NormalSet: round, ActiveSet: round},
-		GuildsTree:  GuildsTreeUIConfig{TreeUIConfig{Graphics: true}, true},
+		GuildsTree:  GuildsTreeUIConfig{TreeUIConfig{Graphics: true}, true, ThreadUnreadWrapper{ThreadUnreadAnyMessage}},
 		MembersTree: TreeUIConfig{Graphics: true},
 		ScrollBar: ScrollBarUIConfig{
 			SymbolSet:  SymbolSetWrapper{boxDrawing},
