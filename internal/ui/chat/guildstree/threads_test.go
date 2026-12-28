@@ -26,23 +26,24 @@ var (
 	quietChannel  = discord.Channel{ID: 3, Name: "quiet", Type: discord.GuildText, GuildID: threadGuildID, ParentID: category.ID, Position: 3}
 	firstThread   = discord.Channel{ID: 4, Name: "release", Type: discord.GuildPublicThread, GuildID: threadGuildID, ParentID: textChannel.ID}
 	secondThread  = discord.Channel{ID: 5, Name: "triage", Type: discord.GuildPrivateThread, GuildID: threadGuildID, ParentID: textChannel.ID}
+
+	threadGuild    = discord.Guild{ID: threadGuildID, Name: "guild", OwnerID: discord.UserID(2)}
+	threadChannels = []discord.Channel{category, textChannel, quietChannel, firstThread, secondThread}
 )
 
-// threadTree returns a tree holding the guild's channels, and the node of channel in it.
+// threadState returns a model holding the guild's channels, with no node built yet.
 // The user owns the guild, so every channel is one they may view.
-func threadTree(t *testing.T, channel discord.Channel) (Model, *tree.Node) {
+func threadState(t *testing.T) Model {
 	t.Helper()
 	s := ningen.FromState(state.NewWithStore("", defaultstore.New()))
 	me := discord.User{ID: 2}
-	guild := discord.Guild{ID: threadGuildID, Name: "guild", OwnerID: me.ID}
-	channels := []discord.Channel{category, textChannel, quietChannel, firstThread, secondThread}
 	err := errors.Join(
 		s.MyselfSet(me, false),
-		s.GuildSet(&guild, false),
-		s.MemberSet(guild.ID, &discord.Member{User: me}, false),
-		s.RoleSet(guild.ID, &discord.Role{ID: discord.RoleID(guild.ID)}, false),
+		s.GuildSet(&threadGuild, false),
+		s.MemberSet(threadGuildID, &discord.Member{User: me}, false),
+		s.RoleSet(threadGuildID, &discord.Role{ID: discord.RoleID(threadGuildID)}, false),
 	)
-	for _, c := range channels {
+	for _, c := range threadChannels {
 		err = errors.Join(err, s.ChannelSet(&c, false))
 	}
 	if err != nil {
@@ -50,11 +51,28 @@ func threadTree(t *testing.T, channel discord.Channel) (Model, *tree.Node) {
 	}
 
 	cfg := config.Default()
-	m := NewModel(&cfg, s)
-	m.createGuildNode(m.root, guild)
-	// The tree is filled from the sorted list, as expanding the guild does.
+	return NewModel(&cfg, s)
+}
+
+// buildThreadTree fills the tree of the model with the guild's channels, as expanding the guild does:
+// from the store, so that a channel written to since is read as it stands.
+func buildThreadTree(t *testing.T, m Model) {
+	t.Helper()
+	channels, err := m.state.Cabinet.Channels(threadGuildID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m.createGuildNode(m.root, threadGuild)
 	ui.SortGuildChannels(channels)
 	m.createChannelNodes(m.root.Children()[0], channels)
+}
+
+// threadTree returns a tree holding the guild's channels, and the node of channel in it.
+func threadTree(t *testing.T, channel discord.Channel) (Model, *tree.Node) {
+	t.Helper()
+	m := threadState(t)
+	buildThreadTree(t, m)
 
 	node := m.channelNodes[channel.ID]
 	if node == nil {
@@ -149,6 +167,17 @@ func muteChannel(m Model, channelID discord.ChannelID) {
 	})
 }
 
+// threadFrom returns the thread as the store holds it, which is where its posts are counted from.
+func threadFrom(t *testing.T, m Model, thread discord.Channel) discord.Channel {
+	t.Helper()
+	stored, err := m.state.Cabinet.Channel(thread.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return *stored
+}
+
 // refreshThread styles the tree as the read state of thread changing does.
 func refreshThread(m Model, thread discord.Channel) {
 	m.refreshReadState(&read.UpdateEvent{
@@ -162,95 +191,82 @@ func nodeStyle(node *tree.Node) tview.Style {
 	return node.Spans()[0].Style
 }
 
-func TestModelThreadUnread(t *testing.T) {
-	t.Run("a post in a thread makes it unread", func(t *testing.T) {
-		m, node := threadTree(t, firstThread)
+func TestModelCreateChannelNodes(t *testing.T) {
+	t.Run("marks the channel of a thread that was already unread", func(t *testing.T) {
+		m := threadState(t)
 		postToThread(t, m, firstThread, 10)
 
-		refreshThread(m, firstThread)
+		buildThreadTree(t, m)
 
-		if got, want := nodeStyle(node), unreadStyle(ningen.ChannelUnread); got != want {
-			t.Errorf("thread style = %v, want the unread %v", got, want)
+		unread := unreadStyle(ningen.ChannelUnread)
+		if got := nodeStyle(m.channelNodes[firstThread.ID]); got != unread {
+			t.Errorf("thread style = %v, want the unread %v", got, unread)
+		}
+		if got := nodeStyle(m.channelNodes[textChannel.ID]); got != unread {
+			t.Errorf("channel style = %v, want the unread %v", got, unread)
+		}
+	})
+}
+
+func TestModelUnreadIndication(t *testing.T) {
+	t.Run("a post in a thread leaves it unread", func(t *testing.T) {
+		m, _ := threadTree(t, firstThread)
+		postToThread(t, m, firstThread, 10)
+
+		if got := m.unreadIndication(threadFrom(t, m, firstThread)); got != ningen.ChannelUnread {
+			t.Errorf("indication = %v, want unread %v", got, ningen.ChannelUnread)
 		}
 	})
 
 	t.Run("a thread read once is unread again by a newer post", func(t *testing.T) {
-		m, node := threadTree(t, firstThread)
+		m, _ := threadTree(t, firstThread)
 		postToThread(t, m, firstThread, 10)
 		// Opening the thread reads it, which is what leaves a read state behind.
 		readThread(m, firstThread, 10)
 		postToThread(t, m, firstThread, 11)
 
-		refreshThread(m, firstThread)
-
-		if got, want := nodeStyle(node), unreadStyle(ningen.ChannelUnread); got != want {
-			t.Errorf("thread style = %v, want the unread %v", got, want)
+		if got := m.unreadIndication(threadFrom(t, m, firstThread)); got != ningen.ChannelUnread {
+			t.Errorf("indication = %v, want unread %v", got, ningen.ChannelUnread)
 		}
 	})
 
-	t.Run("a thread never opened stays read where only opened ones are marked", func(t *testing.T) {
-		m, node := threadTree(t, firstThread)
-		m.cfg.UI.GuildsTree.UnreadThreads = config.ThreadUnreadWrapper{ThreadUnread: config.ThreadUnreadSinceOpened}
-		postToThread(t, m, firstThread, 10)
-
-		refreshThread(m, firstThread)
-
-		if got, want := nodeStyle(node), unreadStyle(ningen.ChannelRead); got != want {
-			t.Errorf("thread style = %v, want the read %v", got, want)
-		}
-	})
-
-	t.Run("a muted thread stays read", func(t *testing.T) {
-		m, node := threadTree(t, firstThread)
-		muteChannel(m, firstThread.ID)
-		postToThread(t, m, firstThread, 10)
-
-		refreshThread(m, firstThread)
-
-		if got, want := nodeStyle(node), unreadStyle(ningen.ChannelRead); got != want {
-			t.Errorf("thread style = %v, want the read %v", got, want)
-		}
-	})
-
-	t.Run("a thread in a muted channel stays read", func(t *testing.T) {
-		m, node := threadTree(t, firstThread)
-		muteChannel(m, textChannel.ID)
-		postToThread(t, m, firstThread, 10)
-
-		refreshThread(m, firstThread)
-
-		if got, want := nodeStyle(node), unreadStyle(ningen.ChannelRead); got != want {
-			t.Errorf("thread style = %v, want the read %v", got, want)
-		}
-	})
-
-	t.Run("a thread whose posts were all read stays read", func(t *testing.T) {
-		m, node := threadTree(t, firstThread)
+	t.Run("a thread whose posts were all read is read", func(t *testing.T) {
+		m, _ := threadTree(t, firstThread)
 		postToThread(t, m, firstThread, 10)
 		readThread(m, firstThread, 10)
 
-		refreshThread(m, firstThread)
-
-		if got, want := nodeStyle(node), unreadStyle(ningen.ChannelRead); got != want {
-			t.Errorf("thread style = %v, want the read %v", got, want)
+		if got := m.unreadIndication(threadFrom(t, m, firstThread)); got != ningen.ChannelRead {
+			t.Errorf("indication = %v, want read %v", got, ningen.ChannelRead)
 		}
 	})
 
-	t.Run("the channel a thread is in and its guild are unread too", func(t *testing.T) {
+	t.Run("a thread never opened is read where only opened ones are marked", func(t *testing.T) {
 		m, _ := threadTree(t, firstThread)
+		m.cfg.UI.GuildsTree.UnreadThreads = config.ThreadUnreadWrapper{ThreadUnread: config.ThreadUnreadSinceOpened}
 		postToThread(t, m, firstThread, 10)
 
-		refreshThread(m, firstThread)
+		if got := m.unreadIndication(threadFrom(t, m, firstThread)); got != ningen.ChannelRead {
+			t.Errorf("indication = %v, want read %v", got, ningen.ChannelRead)
+		}
+	})
 
-		unread := unreadStyle(ningen.ChannelUnread)
-		if got := nodeStyle(m.channelNodes[textChannel.ID]); got != unread {
-			t.Errorf("channel style = %v, want the unread %v", got, unread)
+	t.Run("a muted thread is read", func(t *testing.T) {
+		m, _ := threadTree(t, firstThread)
+		muteChannel(m, firstThread.ID)
+		postToThread(t, m, firstThread, 10)
+
+		if got := m.unreadIndication(threadFrom(t, m, firstThread)); got != ningen.ChannelRead {
+			t.Errorf("indication = %v, want read %v", got, ningen.ChannelRead)
 		}
-		if got := nodeStyle(m.guildNodes[threadGuildID]); got != unread {
-			t.Errorf("guild style = %v, want the unread %v", got, unread)
-		}
-		if got, want := nodeStyle(m.channelNodes[quietChannel.ID]), unreadStyle(ningen.ChannelRead); got != want {
-			t.Errorf("the style of a channel without threads = %v, want the read %v", got, want)
+	})
+
+	t.Run("a thread in a muted channel is read", func(t *testing.T) {
+		m, _ := threadTree(t, firstThread)
+		muteChannel(m, textChannel.ID)
+		postToThread(t, m, firstThread, 10)
+
+		if got := m.unreadIndication(threadFrom(t, m, firstThread)); got != ningen.ChannelRead {
+			t.Errorf("indication = %v, want read %v", got, ningen.ChannelRead)
 		}
 	})
 }

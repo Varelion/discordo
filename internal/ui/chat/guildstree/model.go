@@ -158,7 +158,7 @@ func (m Model) refreshReadState(event *read.UpdateEvent) {
 		}
 
 		setNodeText(node, m.channelNodeText(node, *channel))
-		setNodeNameStyle(node, m.channelNodeStyle(*channel))
+		setNodeNameStyle(node, m.channelNodeStyle(node, *channel))
 	}
 
 	// The posts of a thread also show on the channel it is in, which hides them until it is opened.
@@ -175,7 +175,7 @@ func (m Model) refreshChannelNodes(channelID discord.ChannelID) {
 	}
 
 	for _, node := range m.nodesShowing(channelID) {
-		setNodeNameStyle(node, m.channelNodeStyle(*channel))
+		setNodeNameStyle(node, m.channelNodeStyle(node, *channel))
 	}
 }
 
@@ -202,7 +202,7 @@ func (m Model) updateDMNodeStyle(userID discord.UserID) {
 	if node == nil || !ok {
 		return
 	}
-	setNodeNameStyle(node, m.channelNodeStyle(*channel))
+	setNodeNameStyle(node, m.channelNodeStyle(node, *channel))
 }
 
 func (m Model) moveDMToFront(channelID discord.ChannelID) {
@@ -242,8 +242,8 @@ func (m Model) guildNodeStyle(guildID discord.GuildID) tview.Style {
 	return unreadStyle(m.guildIndication(guildID))
 }
 
-func (m Model) channelNodeStyle(channel discord.Channel) tview.Style {
-	unread := unreadStyle(m.channelIndication(channel))
+func (m Model) channelNodeStyle(node *tree.Node, channel discord.Channel) tview.Style {
+	unread := unreadStyle(m.channelIndication(node, channel))
 	if channel.Type != discord.DirectMessage || len(channel.DMRecipients) != 1 {
 		return unread
 	}
@@ -276,7 +276,7 @@ func (m Model) createChannelNode(parent *tree.Node, channel discord.Channel) {
 
 	indents := m.cfg.Sidebar.Indents
 	channelNode := tree.NewNode(m.channelText(channel)).SetReference(channel.ID)
-	setNodeNameStyle(channelNode, m.channelNodeStyle(channel))
+	setNodeNameStyle(channelNode, m.channelNodeStyle(channelNode, channel))
 	switch channel.Type {
 	case discord.DirectMessage:
 		channelNode.SetIndent(indents.DM)
@@ -296,6 +296,12 @@ func (m Model) createChannelNode(parent *tree.Node, channel discord.Channel) {
 	}
 	parent.AddChild(channelNode)
 	m.channelNodes[channel.ID] = channelNode
+
+	// The node of a thread is built after the one of the channel it is in, which was styled before the
+	// thread could speak for it.
+	if channel.Type.IsThread() {
+		m.markThreadParent(channel)
+	}
 }
 
 // showVoiceMembers lists who is in each voice channel of the guild under it.
@@ -728,7 +734,7 @@ func (m Model) isUnread(node *tree.Node) bool {
 			return m.state.ChannelIsUnread(ref, unreadOpts) != ningen.ChannelRead
 		}
 
-		return m.channelIndication(*channel) != ningen.ChannelRead
+		return m.channelIndication(node, *channel) != ningen.ChannelRead
 	case dmNode:
 		channels, _ := m.state.PrivateChannels()
 		return slices.ContainsFunc(channels, func(channel discord.Channel) bool {

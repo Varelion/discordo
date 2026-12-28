@@ -12,6 +12,7 @@ import (
 	"github.com/ayn2op/discordo/internal/config"
 	"github.com/ayn2op/ningen/v3"
 	"github.com/ayn2op/ningen/v3/states/read"
+	"github.com/ayn2op/tview"
 	"github.com/ayn2op/tview/tree"
 )
 
@@ -155,6 +156,45 @@ func TestModelRefreshReadState(t *testing.T) {
 		}
 		if got, want := channelNode.Spans()[0].Text, m.channelText(channel); got != want {
 			t.Errorf("channel node text = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("marks a thread, the channel it is in and its guild", func(t *testing.T) {
+		m, node := threadTree(t, firstThread)
+		postToThread(t, m, firstThread, 10)
+
+		refreshThread(m, firstThread)
+
+		unread := unreadStyle(ningen.ChannelUnread)
+		for name, got := range map[string]tview.Style{
+			"thread":  nodeStyle(node),
+			"channel": nodeStyle(m.channelNodes[textChannel.ID]),
+			"guild":   nodeStyle(m.guildNodes[threadGuildID]),
+		} {
+			if got != unread {
+				t.Errorf("%s style = %v, want the unread %v", name, got, unread)
+			}
+		}
+
+		if got, want := nodeStyle(m.channelNodes[quietChannel.ID]), unreadStyle(ningen.ChannelRead); got != want {
+			t.Errorf("the style of a channel without threads = %v, want the read %v", got, want)
+		}
+	})
+
+	t.Run("clears the channel of a thread once its posts are read", func(t *testing.T) {
+		m, node := threadTree(t, firstThread)
+		postToThread(t, m, firstThread, 10)
+		refreshThread(m, firstThread)
+
+		readThread(m, firstThread, 10)
+		refreshThread(m, firstThread)
+
+		readStyle := unreadStyle(ningen.ChannelRead)
+		if got := nodeStyle(node); got != readStyle {
+			t.Errorf("thread style = %v, want the read %v", got, readStyle)
+		}
+		if got := nodeStyle(m.channelNodes[textChannel.ID]); got != readStyle {
+			t.Errorf("channel style = %v, want the read %v", got, readStyle)
 		}
 	})
 }

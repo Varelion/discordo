@@ -4,6 +4,7 @@ import (
 	"github.com/ayn2op/arikawa/v3/discord"
 	"github.com/ayn2op/discordo/internal/config"
 	"github.com/ayn2op/ningen/v3"
+	"github.com/ayn2op/tview/tree"
 )
 
 // unreadOpts are the options every unread check in the tree shares: a channel in a muted category
@@ -26,12 +27,22 @@ func (m Model) unreadIndication(channel discord.Channel) ningen.UnreadIndication
 	// Without a read state, only the setting tells a thread holding posts apart from a read one.
 	readState := m.state.ReadState.ReadState(channel.ID)
 	if readState == nil {
-		neverOpened := m.cfg.UI.GuildsTree.UnreadThreads.ThreadUnread == config.ThreadUnreadAnyMessage
-		return indicationOf(neverOpened && channel.LastMessageID.IsValid())
+		if m.cfg.UI.GuildsTree.UnreadThreads.ThreadUnread == config.ThreadUnreadSinceOpened {
+			return ningen.ChannelRead
+		}
+
+		if channel.LastMessageID.IsValid() {
+			return ningen.ChannelUnread
+		}
+
+		return ningen.ChannelRead
 	}
 
-	lastID := m.state.LastMessage(channel.ID)
-	return indicationOf(lastID.IsValid() && readState.LastMessageID < lastID)
+	if lastID := m.state.LastMessage(channel.ID); lastID.IsValid() && readState.LastMessageID < lastID {
+		return ningen.ChannelUnread
+	}
+
+	return ningen.ChannelRead
 }
 
 // threadIsMuted reports whether the user muted thread or the channel it is in. Unlike ningen, a
@@ -49,49 +60,83 @@ func (m Model) threadIsMuted(thread discord.Channel) bool {
 	return m.state.ChannelIsMuted(thread.ParentID, unreadOpts)
 }
 
-// channelIndication returns the unread indication of channel together with the threads in it, which
-// stay out of sight until it is opened and would otherwise show their posts nowhere.
-func (m Model) channelIndication(channel discord.Channel) ningen.UnreadIndication {
+// channelIndication returns the unread indication of the channel node stands for together with the
+// threads in it, which the tree keeps out of sight until the channel is opened and which would
+// otherwise show their posts nowhere.
+func (m Model) channelIndication(node *tree.Node, channel discord.Channel) ningen.UnreadIndication {
 	indication := m.unreadIndication(channel)
 	if indication == ningen.ChannelMentioned || channel.Type.IsThread() {
 		return indication
 	}
 
-	for _, thread := range m.threadsIn(channel) {
+	for _, thread := range m.threads(node, channel) {
 		indication = max(indication, m.unreadIndication(thread))
-	}
 
-	return indication
-}
-
-// guildIndication returns the unread indication of the guild, counting the threads in it that ningen
-// reads as read.
-func (m Model) guildIndication(guildID discord.GuildID) ningen.UnreadIndication {
-	indication := m.state.GuildIsUnread(guildID, ningen.GuildUnreadOpts{UnreadOpts: unreadOpts})
-
-	// A muted guild shows mentions and nothing else, which GuildIsUnread has already settled.
-	if indication == ningen.ChannelMentioned || m.state.MutedState.Guild(guildID, false) {
-		return indication
-	}
-
-	channels, _ := m.state.Cabinet.Channels(guildID)
-	for _, channel := range channels {
-		if channel.Type.IsThread() {
-			indication = max(indication, m.unreadIndication(channel))
+		if indication == ningen.ChannelMentioned {
+			break
 		}
 	}
 
 	return indication
 }
 
-// threadsIn returns the threads of channel.
+// guildIndication returns the unread indication of the guild, counting the threads in it that ningen
+// reads as read. It stands in for GuildIsUnread, which asks ningen about each channel in turn.
+func (m Model) guildIndication(guildID discord.GuildID) ningen.UnreadIndication {
+	channels, err := m.state.Cabinet.Channels(guildID)
+	if err != nil {
+		return ningen.ChannelRead
+	}
+
+	indication := ningen.ChannelRead
+	for _, channel := range channels {
+		indication = max(indication, m.unreadIndication(channel))
+
+		if indication == ningen.ChannelMentioned {
+			break
+		}
+	}
+
+	// A muted guild shows mentions and nothing else.
+	if indication != ningen.ChannelMentioned && m.state.MutedState.Guild(guildID, false) {
+		return ningen.ChannelRead
+	}
+
+	return indication
+}
+
+// threads returns the threads of the channel node stands for. The tree gives each a node of its own,
+// so the ones listed under it answer without the store being read; only a forum, which is nothing but
+// threads and lists them once it is opened, has none to go by until then.
+func (m Model) threads(node *tree.Node, channel discord.Channel) []discord.Channel {
+	children := node.Children()
+	if len(children) == 0 {
+		if channel.Type != discord.GuildForum {
+			return nil
+		}
+
+		return m.threadsIn(channel)
+	}
+
+	threads := make([]discord.Channel, 0, len(children))
+	for _, child := range children {
+		if thread := m.nodeChannel(child); thread != nil && thread.Type.IsThread() {
+			threads = append(threads, *thread)
+		}
+	}
+
+	return threads
+}
+
+// threadsIn returns the threads of channel as the store holds them, which costs a copy of every
+// channel in its guild.
 func (m Model) threadsIn(channel discord.Channel) []discord.Channel {
-	if !channel.GuildID.IsValid() {
+	channels, err := m.state.Cabinet.Channels(channel.GuildID)
+	if err != nil {
 		return nil
 	}
 
 	var threads []discord.Channel
-	channels, _ := m.state.Cabinet.Channels(channel.GuildID)
 	for _, candidate := range channels {
 		if candidate.ParentID == channel.ID && candidate.Type.IsThread() {
 			threads = append(threads, candidate)
@@ -101,10 +146,21 @@ func (m Model) threadsIn(channel discord.Channel) []discord.Channel {
 	return threads
 }
 
-func indicationOf(unread bool) ningen.UnreadIndication {
-	if unread {
-		return ningen.ChannelUnread
+// markThreadParent raises the mark on the channel thread is in, as the channel keeps the thread out
+// of sight until it is opened. Only raises it: a thread never arrives read where the channel is not.
+func (m Model) markThreadParent(thread discord.Channel) {
+	indication := m.unreadIndication(thread)
+	if indication == ningen.ChannelRead {
+		return
 	}
 
-	return ningen.ChannelRead
+	parent, err := m.state.Cabinet.Channel(thread.ParentID)
+	if err != nil {
+		return
+	}
+
+	for _, node := range m.nodesShowing(parent.ID) {
+		raised := max(indication, m.unreadIndication(*parent))
+		setNodeNameStyle(node, unreadStyle(raised))
+	}
 }

@@ -80,7 +80,7 @@ func (m *Model) createFavoriteNode(slot int, channelID discord.ChannelID) {
 	node := tree.NewNode(m.favoriteText(slot, *channel)).
 		SetReference(favoriteNode{slot: slot, channelID: channelID}).
 		SetIndent(m.cfg.Sidebar.Indents.Channel)
-	setNodeNameStyle(node, m.channelNodeStyle(*channel))
+	setNodeNameStyle(node, m.channelNodeStyle(node, *channel))
 	m.favoritesRootNode.AddChild(node)
 	m.favoriteNodes[channelID] = node
 }
